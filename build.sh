@@ -107,6 +107,7 @@ cd "${KERNEL_DIR}"
 
 # SM8550 uses lisa/yoshi defconfig
 DEFCONFIG_LOCATIONS=(
+    "arch/arm64/configs/${DEFCONFIG}"
     "arch/arm64/configs/lineageos_sm8550_defconfig"
     "arch/arm64/configs/lineageos_defconfig"
     "arch/arm64/configs/defconfig"
@@ -121,6 +122,12 @@ for defconfig in "${DEFCONFIG_LOCATIONS[@]}"; do
         break
     fi
 done
+
+if [ $DEFCONFIG_FOUND -eq 0 ] && [ -n "${DEFCONFIG:-}" ] && [ -f "${DEFCONFIG}" ]; then
+    echo "[+] Found defconfig via env: ${DEFCONFIG}"
+    make O="${OUT_DIR}" ARCH=arm64 "${DEFCONFIG}" || true
+    DEFCONFIG_FOUND=1
+fi
 
 if [ $DEFCONFIG_FOUND -eq 0 ]; then
     echo "[-] No defconfig found, using generic arm64 config"

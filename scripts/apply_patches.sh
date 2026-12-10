@@ -13,10 +13,14 @@ NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
 apply_patch() { # patch_file [dir]
   local patch_file="$1" dir="${2:-$KERNEL_DIR}"
   echo "Applying $(basename "$patch_file") in $dir"
-  (cd "$dir" && patch -p1 --forward < "$patch_file")
+  if ! (cd "$dir" && patch -p1 --forward < "$patch_file"); then
+    echo "ERROR: patch failed: $(basename "$patch_file") in $dir" >&2
+    find "$dir" -name '*.rej' -print -exec head -60 {} \; >&2 || true
+    exit 1
+  fi
   if find "$dir" -name '*.rej' | grep -q .; then
     echo "ERROR: patch rejects after $(basename "$patch_file"):" >&2
-    find "$dir" -name '*.rej' >&2
+    find "$dir" -name '*.rej' -print -exec head -60 {} \; >&2
     exit 1
   fi
 }
@@ -46,6 +50,7 @@ if [ "$SUSFS" = "true" ]; then
   # shellcheck disable=SC2012
   SUSFS_PATCH=$(ls ../susfs4ksu/kernel_patches/50_add_susfs_in_*.patch)
   [ "$(echo "$SUSFS_PATCH" | wc -l)" = "1" ] || { echo "ERROR: expected exactly one SUSFS kernel patch, got: $SUSFS_PATCH" >&2; exit 1; }
+  echo "susfs4ksu layout:"; ls ../susfs4ksu/kernel_patches/
   cp -r ../susfs4ksu/kernel_patches/fs/* fs/
   cp -r ../susfs4ksu/kernel_patches/include/* include/
   apply_patch "$(realpath "$SUSFS_PATCH")"

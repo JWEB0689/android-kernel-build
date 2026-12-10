@@ -1,107 +1,94 @@
-# 🔧 Universal Android Kernel Builder — rtwo
+# KernelForge — Motorola Kernel Builder
 
-> Automated GitHub Actions pipeline for building hardened Android 13 (5.15 KMI) kernels for the Motorola Edge+ (rtwo).
+Real per-device Android kernel builds for Motorola phones, driven by
+GitHub Actions. Companion app: [KernelForge-App](https://github.com/JWEB0689/KernelForge-App).
 
-## ✨ What This Builds
+**There is no universal Motorola kernel.** Every build targets one exact
+codename, from that device's own kernel source and defconfig, and the
+AnyKernel3 ZIP device-checks the codename before flashing. Unknown
+codenames are blocked. Any other Motorola can be built through the
+**custom profile** path if you supply its kernel repo, branch, defconfig
+and codename.
 
-A fully featured, flashable AnyKernel3 ZIP that includes:
+## Device profiles (`devices.json`)
 
-- **Kernel Image** — Compiled from your chosen source against android13-5.15 KMI
-- **KernelSU** — Kernel-level root (SukiSU, Tiann, KernelSU-Next, ReSukiSU, WKSU)
-- **SUSFS** — Root hiding via filesystem syscall hooks (two modes)
-- **Zeromount** — VFS path redirection, zero mount-table pollution
-- **SUSFS Module** — Userspace companion module auto-flashed at install time
-- **KSU APK** — Manager APK copied to /sdcard/KSU/ for post-reboot install
+Starter catalog (LineageOS `lineage-23.2` kernel trees; repo + branch +
+defconfig + config fragments verified to exist 2026-12-09):
 
-## ⚙️ Features
+| Codename | Device | SoC | Kernel |
+|---|---|---|---|
+| rtwo | Edge+ (2023) / Edge 40 Pro / Moto X40 | SM8550 | 5.15 GKI |
+| eqs | Edge 30 Ultra | SM8475 | 5.10 GKI |
+| fogos | Moto G34 5G | SM6375 | 5.4 |
+| bangkk | Moto G84 5G | SM6375 | 5.4 |
+| dubai | Edge 30 | SM7325-AE | 5.4 |
+| berlin | Edge 20 | SM7325 | 5.4 |
+| devon | Moto G32 | SM6225 | 4.19 |
+| hawao | Moto G42 | SM6225 | 4.19 |
+| nio | Edge S / Moto G100 | SM8250 | 4.19 |
 
-### Root & Privacy
-- 5 KernelSU fork options: SukiSU, Tiann, KernelSU-Next, ReSukiSU, WKSU
-- SUSFS modes: SUSFS_only (ShirkNeko), NoMount_SUSFS (maxsteeel VFS patch), None
+Status is **source-verified, not device-tested**: nobody has compiled and
+flashed these profiles on hardware yet. First run of each profile is the
+proof; a failed patch or compile fails the workflow loudly (no fake
+success, no placeholder image).
 
-### Smart AnyKernel3 Installer
-- Volume-key prompts during flash: VOL+ = Yes, VOL- = No
-  - Install SUSFS module?
-  - Install Zeromount module?
-  - Copy KSU APK to /sdcard/KSU/?
+Moto G Play (2024) `fogna` has no verified LineageOS kernel source, so it
+is custom-profile only. Never flash a kernel built for another codename.
 
-### Performance
-- BBR + ECN TCP congestion control
-- Thin LTO optimization
-- ccache (10 GB) for repeat builds
-- 20 GB swap to prevent OOM during linking
-- Choice of Clang: ZyC, Greenforce, WeebX, SuperRyzen, or System
+## Run a build
 
-### Advanced
-- KPM (Kernel Patch Module) binary patching via patch_linux
-- Private kernel source support via PRIVATE_REPO_TOKEN secret
-- Patch reject artifact uploaded on failure
+Actions → **KernelForge — Motorola Kernel Builder** → Run workflow:
 
-## 🚀 How to Use
+- `device`: profile codename, or `custom`
+- custom only: `custom_codename`, `kernel_repo`, `kernel_branch`, `defconfig`
+  (optional `config_fragments`, `susfs_branch`)
+- `ksu_variant`: `off` / `official` (tiann/KernelSU v3.3.1) / `next` (KernelSU-Next v3.4.2)
+- `susfs`: SUSFS from gitlab.com/simonpunk/susfs4ksu, branch per profile KMI (requires KernelSU)
+- `nomount`: NoMount (maxsteeel/nomount, pinned commit)
+- `bbr`: TCP BBR default congestion control
 
-### 1. Set up Secrets (Settings → Secrets → Actions)
+The workflow clones the real kernel source, fetches pinned AOSP Clang
+(`clang-r536225`), applies patches fail-loud, builds with the profile
+defconfig + fragments, verifies a real `Image`, packages a genuine
+AnyKernel3 ZIP (osm0sis/AnyKernel3, device check locked to the codename,
+dtb/dtbo included only if the build produced them), validates the ZIP
+structure, and uploads it with a `.sha256` as a workflow artifact.
 
-| Secret | Required | Purpose |
-|--------|----------|---------|
-| PRIVATE_REPO_TOKEN | Only for private sources | GitHub PAT with repo scope |
+Suggested first test: `device=rtwo`, `ksu_variant=official`, `susfs=true`,
+`nomount=false`, `bbr=true` — or first prove the base build with
+`ksu_variant=off`, `susfs=false`.
 
-### 2. Trigger a Build
+## Before flashing
 
-1. Go to Actions → Universal Kernel Builder — rtwo
-2. Click Run workflow
-3. Fill in the inputs (kernel_repo and kernel_branch are required)
+- **Back up `boot` and `vendor_boot`** (and `dtbo` if present) from your
+  current ROM. A wrong or broken kernel = bootloop; the backup is the way back.
+- Flash only the ZIP built for your exact codename, matching your ROM/Android version.
+- Kernel modules (vendor/system_dlkm) are not rebuilt here; on GKI devices
+  the stock modules must match the kernel KMI.
 
-### 3. Flash via TWRP
+## Add a Motorola profile
 
-1. Download the AnyKernel3 ZIP artifact
-2. Boot into TWRP recovery
-3. Flash the ZIP
-4. Answer prompts with VOL+ (Yes) or VOL- (No)
-5. After reboot, install KSU Manager from /sdcard/KSU/
+Add an entry to `devices.json` (codename, model, SoC, kernel repo/branch,
+defconfig, config fragments, image name, kernel version/KMI, SUSFS branch,
+LineageOS wiki link), add the codename to the workflow `device` options,
+and mirror the catalog in KernelForge-App `src/lib/devices.json`.
+Verify repo+branch+defconfig actually exist before claiming support.
 
-## Build Pipeline
+## Links
 
-1. Free disk space + 20 GB swap
-2. Install build tools + fetch Clang toolchain
-3. Clone kernel source
-4. Apply KernelSU (chosen fork)
-5. Apply SUSFS patches (chosen mode)
-6. Configure defconfig (KSU + SUSFS + BBR + KPM)
-7. Build kernel with ccache + LLVM + LTO
-8. Optional KPM patch_linux on Image
-9. Download addon ZIPs + APK
-10. Generate anykernel.sh with volume-key prompts
-11. Upload AnyKernel3 ZIP artifact
+- App: https://github.com/JWEB0689/KernelForge-App
+- AnyKernel3: https://github.com/osm0sis/AnyKernel3
+- KernelSU: https://github.com/tiann/KernelSU · KernelSU-Next: https://github.com/KernelSU-Next/KernelSU-Next
+- SUSFS: https://gitlab.com/simonpunk/susfs4ksu
+- NoMount: https://github.com/maxsteeel/nomount
+- LineageOS devices: https://wiki.lineageos.org/devices/
 
-## SUSFS Mode Comparison
+## Local tests
 
-| Mode | How it works | Mount entries |
-|------|-------------|--------------|
-| SUSFS_only | Syscall hooks hide KSU paths | Some |
-| NoMount_SUSFS | VFS-layer patch — zero bind mounts | Zero |
-| None | Raw KernelSU, no hiding | N/A |
-
-## Troubleshooting
-
-**Patch rejects:** Download the Rejects artifact, inspect .rej files. Try susfs_mode None to confirm base build works.
-
-**KSU APK:** Install from /sdcard/KSU/ after first reboot — not installable from recovery.
-
-**VOL key prompts missing:** Some recoveries lack getevent. Flash modules manually as separate ZIPs afterwards.
-
-**Hanging on vmlinux:** LTO linking takes 10-15 minutes of silence — do not cancel.
-
-## Component Sources
-
-- SukiSU: SukiSU-Ultra/SukiSU-Ultra
-- KernelSU: tiann/KernelSU
-- KernelSU-Next: KernelSU-Next/KernelSU-Next
-- SUSFS patches: ShirkNeko/susfs4ksu
-- SUSFS module: sidex15/ksu_module_susfs
-- NoMount patch: maxsteeel/nomount
-- Zeromount: Enginex0/zeromount
-- AnyKernel3: JWEB0689/AnyKernel3
+`bash scripts/test_local.sh` — profile resolution (known/custom/blocked)
+and AnyKernel3 packaging against a fixture. The fixture image is test-only
+and is never shipped.
 
 ## License
 
-GPL-3.0 — Kernel source and bundled components retain their respective upstream licenses.
+GPL-3.0 — kernel source and bundled components retain their upstream licenses.

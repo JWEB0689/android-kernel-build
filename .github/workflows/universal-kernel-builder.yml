@@ -1,339 +1,210 @@
-name: Kernel Builder Pro
+name: KernelForge — Motorola Kernel Builder
+
+# Per-device Motorola kernel builds. There is NO universal kernel: each
+# profile in devices.json builds from its own source/defconfig, and the
+# AnyKernel3 ZIP device-checks the exact codename. Unknown codenames are
+# blocked; any other Motorola goes through device=custom with its own
+# kernel repo/branch/defconfig.
 
 permissions:
   contents: read
-
-concurrency:
-  group: kernel-builder-pro-${{ github.ref }}-${{ github.event.inputs.device || 'edgeplus' }}-${{ github.event.inputs.defconfig || 'vendor/edgeplus_defconfig' }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: bash -euo pipefail {0}
 
 on:
   workflow_dispatch:
     inputs:
       device:
-        description: "Device codename (e.g. edgeplus)"
+        description: "Motorola profile codename (or custom)"
+        type: choice
         required: true
-        default: "edgeplus"
+        default: rtwo
+        options: [rtwo, eqs, fogos, bangkk, dubai, berlin, devon, hawao, nio, custom]
+      custom_codename:
+        description: "Custom only: device codename (ro.product.device)"
+        type: string
+        required: false
+        default: ""
+      kernel_repo:
+        description: "Custom/override: kernel source repo (https://github.com/...)"
+        type: string
+        required: false
+        default: ""
+      kernel_branch:
+        description: "Custom/override: kernel source branch"
+        type: string
+        required: false
+        default: ""
       defconfig:
-        description: "Kernel defconfig"
+        description: "Custom/override: defconfig (e.g. vendor/holi-qgki_defconfig)"
+        type: string
+        required: false
+        default: ""
+      config_fragments:
+        description: "Custom/override: comma-separated config fragments"
+        type: string
+        required: false
+        default: ""
+      susfs_branch:
+        description: "Override: susfs4ksu branch matching this kernel/KMI"
+        type: string
+        required: false
+        default: ""
+      ksu_variant:
+        description: "KernelSU variant"
+        type: choice
         required: true
-        default: "vendor/edgeplus_defconfig"
-      arch:
-        description: "Architecture"
+        default: official
+        options: [off, official, next]
+      susfs:
+        description: "Integrate SUSFS (requires KernelSU)"
+        type: boolean
         required: true
-        default: "arm64"
-      ksu_enabled:
-        description: "Enable KernelSU integration"
+        default: true
+      nomount:
+        description: "Integrate NoMount"
+        type: boolean
         required: true
-        default: "true"
-      susfs_enabled:
-        description: "Enable SUSFS integration"
+        default: false
+      bbr:
+        description: "Enable TCP BBR as default congestion control"
+        type: boolean
         required: true
-        default: "true"
-  push:
-    branches: [main, master]
+        default: true
 
 env:
-  KERNEL_DIR: ${{ github.workspace }}
-  OUT_DIR: ${{ github.workspace }}/out
-  PATCH_MANAGER_DIR: ${{ github.workspace }}/patch_manager
-  ANYKERNEL_DIR: ${{ github.workspace }}/AnyKernel3
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CLANG_VERSION: "17"
-  LLVM_DIR: "/usr/lib/llvm-17"
-  ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3.git
-  KSU_REPO: https://github.com/tiann/KernelSU.git
-  SUSFS_REPO: https://github.com/ShirkNeko/susfs4ksu.git
-  KBUILD_BUILD_USER: "kernelbuilder"
-  KBUILD_BUILD_HOST: "github-actions"
-  TZ: "UTC"
+  CLANG_REV: clang-r536225
 
 jobs:
   build:
-    name: Build kernel
-    runs-on: ubuntu-latest
-
+    name: Build ${{ inputs.device }} kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
-      - name: Checkout kernel source
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
+      - name: Checkout builder (profiles + scripts)
+        uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-
-      - name: Set up ccache
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.ref }}-${{ github.event.inputs.arch || 'arm64' }}-${{ github.event.inputs.defconfig || 'vendor/edgeplus_defconfig' }}-${{ github.event.inputs.device || 'edgeplus' }}
-          restore-keys: |
-            ccache-${{ github.ref }}-${{ github.event.inputs.arch || 'arm64' }}-
-            ccache-${{ github.ref }}-
-            ccache-
+      - name: Resolve device profile
+        env:
+          DEVICE: ${{ inputs.device }}
+          CUSTOM_CODENAME: ${{ inputs.custom_codename }}
+          KERNEL_REPO: ${{ inputs.kernel_repo }}
+          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+          DEFCONFIG: ${{ inputs.defconfig }}
+          CONFIG_FRAGMENTS: ${{ inputs.config_fragments }}
+          SUSFS_BRANCH: ${{ inputs.susfs_branch }}
+        run: python3 scripts/resolve_profile.py
 
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            bc bison flex libssl-dev make \
-            libc6-dev libncurses5-dev \
-            ccache git wget curl \
-            libelf-dev dwarves \
-            python3 python3-pip \
-            zip unzip
-          sudo apt-get clean
+            bc bison flex libssl-dev libelf-dev dwarves \
+            gcc-aarch64-linux-gnu zip unzip ccache
+          df -h / | tail -1
 
-      - name: Install LLVM/Clang
+      - name: Fetch pinned AOSP Clang
         run: |
-          sudo apt-get install -y -qq --no-install-recommends \
-            clang-${CLANG_VERSION} lld-${CLANG_VERSION} llvm-${CLANG_VERSION}
-          echo "/usr/lib/llvm-${CLANG_VERSION}/bin" >> "$GITHUB_PATH"
-          echo "LLVM_DIR=/usr/lib/llvm-${CLANG_VERSION}" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/clang"
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/${CLANG_REV}.tar.gz" \
+            | tar -xz -C "$HOME/clang"
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/clang/bin/clang" --version | head -1
 
-      - name: Prepare directories
-        run: mkdir -p "${OUT_DIR}" "${PATCH_MANAGER_DIR}" "${ANYKERNEL_DIR}" "${CCACHE_DIR}"
-
-      - name: Export build variables
+      - name: Clone kernel source
         run: |
-          echo "DEVICE=${{ github.event.inputs.device || 'edgeplus' }}" >> $GITHUB_ENV
-          echo "DEFCONFIG=${{ github.event.inputs.defconfig || 'vendor/edgeplus_defconfig' }}" >> $GITHUB_ENV
-          echo "ARCH=${{ github.event.inputs.arch || 'arm64' }}" >> $GITHUB_ENV
-          echo "KSU_ENABLED=${{ github.event.inputs.ksu_enabled || 'true' }}" >> $GITHUB_ENV
-          echo "SUSFS_ENABLED=${{ github.event.inputs.susfs_enabled || 'true' }}" >> $GITHUB_ENV
-          echo "CCACHE_DIR=${{ env.CCACHE_DIR }}" >> $GITHUB_ENV
-          echo "CC='ccache clang'" >> $GITHUB_ENV
-          echo "CXX='ccache clang++'" >> $GITHUB_ENV
+          git clone --depth 1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          git -C kernel log -1 --oneline
+          test -f kernel/Makefile
 
-      - name: Show environment
-        run: |
-          echo "DEVICE=$DEVICE"
-          echo "DEFCONFIG=$DEFCONFIG"
-          echo "ARCH=$ARCH"
-          echo "KSU_ENABLED=$KSU_ENABLED"
-          echo "SUSFS_ENABLED=$SUSFS_ENABLED"
-          clang --version || true
-          ccache -s || true
-
-      - name: Create patch manager skeleton
-        run: |
-          cat > "${PATCH_MANAGER_DIR}/patch_manager.py" << 'EOF'
-          #!/usr/bin/env python3
-          import os
-          import subprocess
-          from pathlib import Path
-
-          KERNEL_DIR = Path(os.environ.get("KERNEL_DIR", ".")).resolve()
-          PATCH_MANAGER_DIR = Path(os.environ.get("PATCH_MANAGER_DIR", "./patch_manager")).resolve()
-          LOG_DIR = PATCH_MANAGER_DIR / "logs"
-          LOG_DIR.mkdir(parents=True, exist_ok=True)
-
-          GROUPS = ["base", "susfs", "kernelsu", "universal", "device"]
-
-          def run(cmd, cwd=None):
-            print(f"[patch-manager] $ {' '.join(cmd)}", flush=True)
-            result = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print(result.stdout)
-            if result.returncode != 0:
-              raise SystemExit(result.returncode)
-
-          def detect_kernel_version():
-            mk = KERNEL_DIR / "Makefile"
-            version = "unknown"
-            if mk.exists():
-              major = minor = sub = extra = ""
-              with mk.open() as f:
-                for line in f:
-                  if line.startswith("VERSION ="):
-                    major = line.split("=")[1].strip()
-                  elif line.startswith("PATCHLEVEL ="):
-                    minor = line.split("=")[1].strip()
-                  elif line.startswith("SUBLEVEL ="):
-                    sub = line.split("=")[1].strip()
-                  elif line.startswith("EXTRAVERSION ="):
-                    extra = line.split("=")[1].strip()
-              version = f"{major}.{minor}.{sub}{extra}"
-            print(f"[patch-manager] Detected kernel version: {version}")
-            return version
-
-          def detect_kernelsu_layout():
-            candidates = [
-              "drivers/kernelsu",
-              "kernel/kernelsu",
-              "security/kernelsu",
-              "kernel/security/kernelsu",
-            ]
-            for c in candidates:
-              if (KERNEL_DIR / c).exists():
-                print(f"[patch-manager] Detected KernelSU layout at: {c}")
-                return c
-            print("[patch-manager] KernelSU not detected")
-            return None
-
-          def susfs_supported(version: str) -> bool:
-            try:
-              major = int(version.split(".")[0])
-            except Exception:
-              return False
-            return major >= 4
-
-          def apply_patch_file(patch_path: Path):
-            print(f"[patch-manager] Applying patch: {patch_path}")
-            run(["bash", "-lc", f"patch -p1 --forward --ignore-whitespace < '{patch_path}'"], cwd=KERNEL_DIR)
-            rejects = list(KERNEL_DIR.rglob("*.rej"))
-            if rejects:
-              print("[patch-manager] Patch rejected:")
-              for r in rejects:
-                print(f"  - {r}")
-              raise SystemExit(1)
-
-          def apply_group(group: str, ksu_layout: str | None, enable_susfs: bool):
-            group_dir = PATCH_MANAGER_DIR / group
-            if not group_dir.exists():
-              print(f"[patch-manager] Group '{group}' not present, skipping")
-              return
-            print(f"[patch-manager] Applying group: {group}")
-            patches = sorted(group_dir.rglob("*.patch"))
-            for p in patches:
-              if group == "kernelsu" and not ksu_layout:
-                print("[patch-manager] KSU not detected, skipping kernelsu patch:", p)
-                continue
-              if group == "susfs" and not enable_susfs:
-                print("[patch-manager] SUSFS disabled or unsupported, skipping:", p)
-                continue
-              apply_patch_file(p)
-
-          def main():
-            version = detect_kernel_version()
-            ksu_layout = detect_kernelsu_layout()
-            enable_susfs = os.environ.get("SUSFS_ENABLED", "false").lower() == "true" and susfs_supported(version)
-
-            print(f"[patch-manager] SUSFS enabled flag: {enable_susfs}")
-            print(f"[patch-manager] KSU layout: {ksu_layout}")
-
-            for group in GROUPS:
-              apply_group(group, ksu_layout, enable_susfs)
-
-            print("[patch-manager] All patch groups processed successfully")
-
-          if __name__ == "__main__":
-            main()
-          EOF
-          chmod +x "${PATCH_MANAGER_DIR}/patch_manager.py"
-
-      - name: Run patch manager
+      - name: Apply patches (KernelSU / SUSFS / NoMount, fail-loud)
         env:
-          KERNEL_DIR: ${{ env.KERNEL_DIR }}
-          PATCH_MANAGER_DIR: ${{ env.PATCH_MANAGER_DIR }}
-          SUSFS_ENABLED: ${{ env.SUSFS_ENABLED }}
-        run: python3 "${PATCH_MANAGER_DIR}/patch_manager.py"
+          KERNEL_DIR: ${{ github.workspace }}/kernel
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          SUSFS: ${{ inputs.susfs }}
+          NOMOUNT: ${{ inputs.nomount }}
+        run: bash scripts/apply_patches.sh
 
       - name: Configure kernel
         env:
-          ARCH: ${{ env.ARCH }}
-          SUBARCH: ${{ env.ARCH }}
-          KERNEL_DIR: ${{ env.KERNEL_DIR }}
-          OUT_DIR: ${{ env.OUT_DIR }}
-          DEFCONFIG: ${{ env.DEFCONFIG }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          SUSFS: ${{ inputs.susfs }}
+          NOMOUNT: ${{ inputs.nomount }}
+          BBR: ${{ inputs.bbr }}
         run: |
-          cd "${KERNEL_DIR}"
-          export ARCH SUBARCH KBUILD_OUTPUT="${OUT_DIR}"
-          # Guard defconfig presence
-          if [ ! -f "${DEFCONFIG}" ] && [ ! -f "arch/${ARCH}/configs/${DEFCONFIG##*/}" ]; then
-            echo "Defconfig not found: ${DEFCONFIG}" >&2
-            exit 1
+          cd kernel
+          test -f "arch/arm64/configs/$DEFCONFIG" || { echo "::error::defconfig not found: arch/arm64/configs/$DEFCONFIG"; exit 1; }
+          make O=out ARCH=arm64 "$DEFCONFIG"
+          IFS=',' read -ra FRAGS <<< "$CONFIG_FRAGMENTS"
+          for frag in "${FRAGS[@]}"; do
+            [ -n "$frag" ] || continue
+            test -f "arch/arm64/configs/$frag" || { echo "::error::config fragment not found: $frag"; exit 1; }
+            scripts/kconfig/merge_config.sh -O out -m out/.config "arch/arm64/configs/$frag"
+          done
+          {
+            [ "$KSU_VARIANT" != "off" ] && echo "CONFIG_KSU=y"
+            [ "$KSU_VARIANT" != "off" ] && echo "CONFIG_KPROBES=y"
+            [ "$SUSFS" = "true" ] && echo "CONFIG_KSU_SUSFS=y"
+            [ "$NOMOUNT" = "true" ] && echo "CONFIG_NOMOUNT=y"
+            if [ "$BBR" = "true" ]; then
+              echo "CONFIG_TCP_CONG_BBR=y"
+              echo 'CONFIG_DEFAULT_TCP_CONG="bbr"'
+            fi
+            true
+          } > /tmp/kernelforge.config
+          scripts/kconfig/merge_config.sh -O out -m out/.config /tmp/kernelforge.config
+          make O=out ARCH=arm64 olddefconfig
+          grep -E '^CONFIG_(KSU|KSU_SUSFS|NOMOUNT|TCP_CONG_BBR)=' out/.config || true
+          if [ "$KSU_VARIANT" != "off" ] && ! grep -q '^CONFIG_KSU=y' out/.config; then
+            echo "::error::CONFIG_KSU did not survive olddefconfig — KSU integration broken"; exit 1
           fi
-          make "${DEFCONFIG}"
 
       - name: Build kernel
-        env:
-          ARCH: ${{ env.ARCH }}
-          SUBARCH: ${{ env.ARCH }}
-          KERNEL_DIR: ${{ env.KERNEL_DIR }}
-          OUT_DIR: ${{ env.OUT_DIR }}
-          CCACHE_DIR: ${{ env.CCACHE_DIR }}
         run: |
-          cd "${KERNEL_DIR}"
-          export ARCH SUBARCH KBUILD_OUTPUT="${OUT_DIR}"
-          export CC="ccache clang" CXX="ccache clang++"
-          export LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
-          ccache -z || true
-          make -j"$(nproc --all)" O="${OUT_DIR}" CC="ccache clang" LD=ld.lld
-          ccache -s || true
+          cd kernel
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="ccache clang" -j"$(nproc)" "$IMAGE_NAME" dtbs 2>&1 | tee /tmp/build.log | tail -50
+          ls -lh "out/arch/arm64/boot/$IMAGE_NAME"
 
-      - name: Collect kernel artifacts
-        env:
-          OUT_DIR: ${{ env.OUT_DIR }}
+      - name: Verify kernel image
         run: |
-          mkdir -p artifacts
-          if [ -f "${OUT_DIR}/arch/arm64/boot/Image.gz-dtb" ]; then
-            cp "${OUT_DIR}/arch/arm64/boot/Image.gz-dtb" artifacts/
-          elif [ -f "${OUT_DIR}/arch/arm64/boot/Image.gz" ]; then
-            cp "${OUT_DIR}/arch/arm64/boot/Image.gz" artifacts/
-          fi
-          if find "${OUT_DIR}" -name "*.ko" | grep -q .; then
-            mkdir -p artifacts/modules
-            find "${OUT_DIR}" -name "*.ko" -print0 | xargs -0 -I{} cp "{}" artifacts/modules/
-          fi
+          IMG="kernel/out/arch/arm64/boot/$IMAGE_NAME"
+          test -f "$IMG"
+          SIZE=$(stat -c%s "$IMG")
+          echo "Image size: $SIZE bytes"
+          [ "$SIZE" -gt 1000000 ] || { echo "::error::Image too small ($SIZE bytes) — not a real kernel"; exit 1; }
+          file "$IMG" || true
 
-      - name: Sync AnyKernel3
-        env:
-          ANYKERNEL_DIR: ${{ env.ANYKERNEL_DIR }}
-          ANYKERNEL_REPO: ${{ env.ANYKERNEL_REPO }}
+      - name: Package AnyKernel3 ZIP
         run: |
-          rm -rf "${ANYKERNEL_DIR}"
-          git clone --depth=1 "${ANYKERNEL_REPO}" "${ANYKERNEL_DIR}"
-          rm -rf "${ANYKERNEL_DIR}/.git"
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          DTB=$(find kernel/out/arch/arm64/boot/dts -name '*.dtb' -size +10k 2>/dev/null | head -1 || true)
+          DTBO=""
+          [ -f kernel/out/arch/arm64/boot/dtbo.img ] && DTBO="kernel/out/arch/arm64/boot/dtbo.img"
+          ZIP_NAME="KernelForge-${CODENAME}-$(date +%Y%m%d-%H%M).zip"
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          bash scripts/package_anykernel.sh AnyKernel3 \
+            "kernel/out/arch/arm64/boot/$IMAGE_NAME" "$CODENAME" "$SLOT_DEVICE" \
+            "$GITHUB_WORKSPACE/$ZIP_NAME" "$DTB" "$DTBO"
+          sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
+          unzip -l "$ZIP_NAME" | head -30
 
-      - name: Build AnyKernel3 ZIP
-        env:
-          ANYKERNEL_DIR: ${{ env.ANYKERNEL_DIR }}
-          DEVICE: ${{ env.DEVICE }}
-          OUT_DIR: ${{ env.OUT_DIR }}
-        run: |
-          cd "${ANYKERNEL_DIR}"
-          mkdir -p kernel
-          if [ -f "${OUT_DIR}/arch/arm64/boot/Image.gz-dtb" ]; then
-            cp "${OUT_DIR}/arch/arm64/boot/Image.gz-dtb" kernel/
-          elif [ -f "${OUT_DIR}/arch/arm64/boot/Image.gz" ]; then
-            cp "${OUT_DIR}/arch/arm64/boot/Image.gz" kernel/
-          else
-            echo "[AK3] ERROR: No kernel image found!" >&2
-            exit 1
-          fi
-          if find "${OUT_DIR}" -name "*.ko" | grep -q .; then
-            mkdir -p modules
-            find "${OUT_DIR}" -name "*.ko" -print0 | xargs -0 -I{} cp "{}" modules/
-          fi
-          VERSION_FILE="${OUT_DIR}/include/config/kernel.release"
-          KVER="unknown"
-          [ -f "${VERSION_FILE}" ] && KVER="$(cat "${VERSION_FILE}")"
-          DATE="$(date +%Y%m%d-%H%M)"
-          ZIP_NAME="${DEVICE}-${KVER}-${DATE}.zip"
-          zip -r "../${ZIP_NAME}" ./*
-          echo "BUILT_ZIP=${ZIP_NAME}" >> $GITHUB_ENV
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+      - name: Upload flashable ZIP artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: kernel-artifacts
+          name: KernelForge-${{ env.CODENAME }}-AnyKernel3
           path: |
-            artifacts
-            ${{ env.ANYKERNEL_DIR }}/../${{ env.BUILT_ZIP || '' }}
-          if-no-files-found: warn
+            ${{ env.ZIP_NAME }}
+            ${{ env.ZIP_NAME }}.sha256
+            profile.json
+          if-no-files-found: error
 
-      - name: Upload logs (best-effort)
-        if: always()
-        uses: actions/upload-artifact@v7
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: logs
+          name: KernelForge-${{ inputs.device }}-failure-logs
           path: |
-            ${{ env.PATCH_MANAGER_DIR }}/logs
-            ${{ env.OUT_DIR }}/.config
+            /tmp/build.log
+            kernel/out/.config
           if-no-files-found: ignore

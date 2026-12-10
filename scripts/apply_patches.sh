@@ -1,0 +1,69 @@
+#!/bin/bash
+# Integrate KernelSU / SUSFS / NoMount into a kernel tree, pinned, fail-loud.
+# Env: KERNEL_DIR, KSU_VARIANT (off|official|next), SUSFS (true|false),
+#      SUSFS_BRANCH, NOMOUNT (true|false)
+# Any patch that does not apply cleanly aborts the build. No silent skips.
+set -euo pipefail
+cd "$KERNEL_DIR"
+
+KSU_OFFICIAL_TAG="v3.3.1"
+KSU_NEXT_TAG="v3.4.2"
+NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
+
+apply_patch() { # patch_file [dir]
+  local patch_file="$1" dir="${2:-$KERNEL_DIR}"
+  echo "Applying $(basename "$patch_file") in $dir"
+  (cd "$dir" && patch -p1 --forward < "$patch_file")
+  if find "$dir" -name '*.rej' | grep -q .; then
+    echo "ERROR: patch rejects after $(basename "$patch_file"):" >&2
+    find "$dir" -name '*.rej' >&2
+    exit 1
+  fi
+}
+
+# --- KernelSU (manual integration; no curl|bash) ---
+if [ "$KSU_VARIANT" != "off" ]; then
+  if [ "$KSU_VARIANT" = "official" ]; then
+    git clone --depth 1 --branch "$KSU_OFFICIAL_TAG" https://github.com/tiann/KernelSU.git KernelSU
+  elif [ "$KSU_VARIANT" = "next" ]; then
+    git clone --depth 1 --branch "$KSU_NEXT_TAG" https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
+  else
+    echo "ERROR: unknown KSU_VARIANT '$KSU_VARIANT'" >&2; exit 1
+  fi
+  [ -d KernelSU/kernel ] || { echo "ERROR: KernelSU/kernel missing" >&2; exit 1; }
+  ln -sfn ../KernelSU/kernel drivers/kernelsu
+  grep -q 'kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+  grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+    sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+  echo "KernelSU ($KSU_VARIANT) integrated"
+fi
+
+# --- SUSFS (simonpunk upstream, branch must match kernel/KMI) ---
+if [ "$SUSFS" = "true" ]; then
+  [ "$KSU_VARIANT" != "off" ] || { echo "ERROR: SUSFS requires KernelSU (ksu_variant official/next)" >&2; exit 1; }
+  [ -n "$SUSFS_BRANCH" ] || { echo "ERROR: SUSFS_BRANCH empty; profile/custom must name the susfs4ksu branch matching this kernel" >&2; exit 1; }
+  git clone --depth 1 --branch "$SUSFS_BRANCH" https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
+  # shellcheck disable=SC2012
+  SUSFS_PATCH=$(ls ../susfs4ksu/kernel_patches/50_add_susfs_in_*.patch)
+  [ "$(echo "$SUSFS_PATCH" | wc -l)" = "1" ] || { echo "ERROR: expected exactly one SUSFS kernel patch, got: $SUSFS_PATCH" >&2; exit 1; }
+  cp -r ../susfs4ksu/kernel_patches/fs/* fs/
+  cp -r ../susfs4ksu/kernel_patches/include/* include/
+  apply_patch "$(realpath "$SUSFS_PATCH")"
+  if [ -f ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ]; then
+    apply_patch "$(realpath ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch)" "$KERNEL_DIR/KernelSU"
+  fi
+  echo "SUSFS ($SUSFS_BRANCH) integrated"
+fi
+
+# --- NoMount (manual integration at a pinned commit) ---
+if [ "$NOMOUNT" = "true" ]; then
+  git clone https://github.com/maxsteeel/nomount.git NoMount
+  git -C NoMount checkout --quiet "$NOMOUNT_COMMIT"
+  [ -d NoMount/kernel/src ] || { echo "ERROR: NoMount/kernel/src missing" >&2; exit 1; }
+  ln -sfn ../NoMount/kernel/src fs/nomount
+  grep -q 'nomount' fs/Makefile || echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+  grep -q 'fs/nomount/Kconfig' fs/Kconfig || \
+    sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+  echo "NoMount ($NOMOUNT_COMMIT) integrated"
+fi
+echo "All requested patches applied cleanly."

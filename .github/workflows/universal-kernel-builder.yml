@@ -52,8 +52,8 @@ on:
         description: "KernelSU variant (off = prove base kernel first)"
         type: choice
         required: true
-        default: off
-        options: [off, official, next]
+        default: "off"
+        options: ["off", official, next]
       susfs:
         description: "Integrate SUSFS (requires KernelSU)"
         type: boolean

@@ -1,4 +1,6 @@
 #!/bin/bash
+# DEPRECATED legacy script — superseded by .github/workflows/universal-kernel-builder.yml
+# (KernelForge per-device builder). Kept for reference; do not rely on it.
 set -e
 
 BUILD_DIR="/build"

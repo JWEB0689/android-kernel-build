@@ -49,16 +49,16 @@ on:
         required: false
         default: ""
       ksu_variant:
-        description: "KernelSU variant"
+        description: "KernelSU variant (off = prove base kernel first)"
         type: choice
         required: true
-        default: official
+        default: off
         options: [off, official, next]
       susfs:
         description: "Integrate SUSFS (requires KernelSU)"
         type: boolean
         required: true
-        default: true
+        default: false
       nomount:
         description: "Integrate NoMount"
         type: boolean
@@ -121,7 +121,9 @@ jobs:
           KSU_VARIANT: ${{ inputs.ksu_variant }}
           SUSFS: ${{ inputs.susfs }}
           NOMOUNT: ${{ inputs.nomount }}
-        run: bash scripts/apply_patches.sh
+        run: |
+          set -o pipefail
+          bash scripts/apply_patches.sh 2>&1 | tee /tmp/patches.log
 
       - name: Configure kernel
         env:
@@ -206,5 +208,8 @@ jobs:
           name: KernelForge-${{ inputs.device }}-failure-logs
           path: |
             /tmp/build.log
+            /tmp/patches.log
             kernel/out/.config
+            kernel/**/*.rej
+            profile.json
           if-no-files-found: ignore

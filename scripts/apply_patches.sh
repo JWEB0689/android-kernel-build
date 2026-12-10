@@ -5,6 +5,9 @@
 # Any patch that does not apply cleanly aborts the build. No silent skips.
 set -euo pipefail
 cd "$KERNEL_DIR"
+# YAML 1.1 parses unquoted off as boolean false; normalize defensively.
+[ "$KSU_VARIANT" = "false" ] && KSU_VARIANT="off"
+SUSFS_BRANCH="${SUSFS_BRANCH:-}"
 
 KSU_OFFICIAL_TAG="v3.3.1"
 KSU_NEXT_TAG="v3.4.2"

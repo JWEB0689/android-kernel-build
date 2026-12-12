@@ -28,14 +28,36 @@ sed -i \
   -e "s|^device.name3=.*|device.name3=|" \
   -e "s|^device.name4=.*|device.name4=|" \
   -e "s|^device.name5=.*|device.name5=|" \
-  -e "s|^block=.*|block=boot|" \
-  -e "s|^is_slot_device=.*|is_slot_device=${SLOT_DEVICE}|" \
-  -e "s|^ramdisk_compression=.*|ramdisk_compression=auto|" \
+  -e "s|^BLOCK=.*|BLOCK=boot;|" \
+  -e "s|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=${SLOT_DEVICE};|" \
+  -e "s|^RAMDISK_COMPRESSION=.*|RAMDISK_COMPRESSION=auto;|" \
   anykernel.sh
 grep -q "^device.name1=${CODENAME}$" anykernel.sh || { echo "ERROR: device check not set to ${CODENAME}" >&2; exit 1; }
 grep -q "^do.devicecheck=1$" anykernel.sh || { echo "ERROR: do.devicecheck not enabled" >&2; exit 1; }
+grep -q "^BLOCK=boot;$" anykernel.sh || { echo "ERROR: BLOCK not set to boot (template vars are uppercase)" >&2; exit 1; }
+grep -q "^IS_SLOT_DEVICE=${SLOT_DEVICE};$" anykernel.sh || { echo "ERROR: IS_SLOT_DEVICE not set" >&2; exit 1; }
 
-rm -f Image Image.gz Image.gz-dtb Image.lz4 dtb dtbo.img
+# GKI / init_boot devices: kernel lives in boot, ramdisk in init_boot.
+# Use split_boot + flash_boot (skip ramdisk unpack/repack) and drop the
+# template's Galaxy Nexus ramdisk patches entirely.
+python3 - <<'PYEOF'
+import re
+s = open("anykernel.sh").read()
+s = s.replace("dump_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk",
+              "split_boot; # GKI/init_boot: do not unpack ramdisk")
+s = s.replace("write_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk",
+              "flash_boot;\nflash_generic vendor_dlkm;\nflash_generic system_dlkm;\nflash_generic dtbo;")
+# Remove template ramdisk patch block between boot_attributes section end and write/flash
+s = re.sub(r"# init\.rc.*?(?=flash_boot;)", "", s, flags=re.S)
+open("anykernel.sh", "w").write(s)
+PYEOF
+grep -q "^split_boot;" anykernel.sh || { echo "ERROR: split_boot not set" >&2; exit 1; }
+grep -q "^flash_boot;" anykernel.sh || { echo "ERROR: flash_boot not set" >&2; exit 1; }
+! grep -q "init.tuna" anykernel.sh || { echo "ERROR: template tuna patches still present" >&2; exit 1; }
+
+rm -f Image Image.gz Image.gz-dtb Image.lz4 dtb dtbo.img vendor_dlkm.img system_dlkm.img
+[ -n "${VENDOR_DLKM:-}" ] && [ -f "$VENDOR_DLKM" ] && cp "$VENDOR_DLKM" vendor_dlkm.img
+[ -n "${SYSTEM_DLKM:-}" ] && [ -f "$SYSTEM_DLKM" ] && cp "$SYSTEM_DLKM" system_dlkm.img
 cp "$IMAGE" "Image"
 [ -n "$DTB" ] && [ -f "$DTB" ] && cp "$DTB" dtb
 [ -n "$DTBO" ] && [ -f "$DTBO" ] && cp "$DTBO" dtbo.img

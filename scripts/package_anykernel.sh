@@ -13,6 +13,15 @@ DTB="${6:-}"; DTBO="${7:-}"
 SIZE=$(stat -c%s "$IMAGE")
 [ "$SIZE" -gt 1000000 ] || { echo "ERROR: kernel image suspiciously small ($SIZE bytes); refusing to package" >&2; exit 1; }
 
+# Resolve to absolute paths before cd — callers pass workspace-relative
+# paths (kernel/out/.../Image) that break once inside the AK3 tree.
+IMAGE=$(realpath "$IMAGE")
+OUT_ZIP=$(realpath -m "$OUT_ZIP")
+[ -n "$DTB" ] && [ -f "$DTB" ] && DTB=$(realpath "$DTB")
+[ -n "$DTBO" ] && [ -f "$DTBO" ] && DTBO=$(realpath "$DTBO")
+[ -n "${VENDOR_DLKM:-}" ] && [ -f "$VENDOR_DLKM" ] && VENDOR_DLKM=$(realpath "$VENDOR_DLKM")
+[ -n "${SYSTEM_DLKM:-}" ] && [ -f "$SYSTEM_DLKM" ] && SYSTEM_DLKM=$(realpath "$SYSTEM_DLKM")
+
 cd "$AK3_DIR"
 # Device check ON, locked to this codename only. A kernel for one Motorola
 # must never flash on another.
@@ -61,6 +70,11 @@ rm -f Image Image.gz Image.gz-dtb Image.lz4 dtb dtbo.img vendor_dlkm.img system_
 cp "$IMAGE" "Image"
 [ -n "$DTB" ] && [ -f "$DTB" ] && cp "$DTB" dtb
 [ -n "$DTBO" ] && [ -f "$DTBO" ] && cp "$DTBO" dtbo.img
+
+# Only flash partition images actually present in the ZIP.
+[ -f vendor_dlkm.img ] || sed -i '/^flash_generic vendor_dlkm;$/d' anykernel.sh
+[ -f system_dlkm.img ] || sed -i '/^flash_generic system_dlkm;$/d' anykernel.sh
+[ -f dtbo.img ] || sed -i '/^flash_generic dtbo;$/d' anykernel.sh
 
 rm -f "$OUT_ZIP"
 zip -r9 "$OUT_ZIP" . -x '.git/*' >/dev/null

@@ -165,6 +165,9 @@ jobs:
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
+            # clang 19: io_uring/loop stack frames exceed FRAME_WARN=2048
+            # (2464/2560 bytes) and CONFIG_WERROR makes it fatal; warn only.
+            KCFLAGS=-Wno-error=frame-larger-than \
             CC="ccache clang" -j"$(nproc)" "$IMAGE_NAME" dtbs 2>&1 | tee /tmp/build.log | tail -50
           ls -lh "out/arch/arm64/boot/$IMAGE_NAME"
 

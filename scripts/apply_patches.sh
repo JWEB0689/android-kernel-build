@@ -9,7 +9,7 @@ cd "$KERNEL_DIR"
 [ "$KSU_VARIANT" = "false" ] && KSU_VARIANT="off"
 SUSFS_BRANCH="${SUSFS_BRANCH:-}"
 
-KSU_OFFICIAL_TAG="v3.3.1"
+KSU_OFFICIAL_TAG="v3.3.2"
 KSU_NEXT_TAG="v3.4.2"
 NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
 
@@ -17,6 +17,18 @@ apply_patch() { # patch_file [dir]
   local patch_file="$1" dir="${2:-$KERNEL_DIR}"
   echo "Applying $(basename "$patch_file") in $dir"
   if ! (cd "$dir" && patch -p1 --forward < "$patch_file"); then
+    # Known upstream drift (Dec 2026): susfs 10_enable_susfs_for_ksu.patch
+    # removes the manager-appid umount check in allowlist.c, but current
+    # KernelSU already removed it — that single hunk rejects while the
+    # desired end state is already present. Accept only that exact case.
+    REJS=$(find "$dir" -name '*.rej' | sort)
+    if [ "$REJS" = "$dir/kernel/policy/allowlist.c.rej" ] && \
+       ! grep -q 'ksu_is_manager_appid_valid' "$dir/kernel/policy/allowlist.c"; then
+      echo "NOTE: allowlist.c manager-check hunk already upstream; accepting"
+      rm -f "$dir/kernel/policy/allowlist.c.rej" "$dir/kernel/policy/allowlist.c.orig"
+      find "$dir" -name '*.orig' -delete
+      return 0
+    fi
     echo "ERROR: patch failed: $(basename "$patch_file") in $dir" >&2
     find "$dir" -name '*.rej' -print -exec head -60 {} \; >&2 || true
     exit 1

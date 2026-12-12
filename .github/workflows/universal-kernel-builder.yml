@@ -16,8 +16,8 @@ on:
         description: "Motorola profile codename (or custom)"
         type: choice
         required: true
-        default: rtwo
-        options: [rtwo, eqs, fogos, bangkk, dubai, berlin, devon, hawao, nio, custom]
+        default: fogona
+        options: [fogona, rtwo, eqs, fogos, bangkk, dubai, berlin, devon, hawao, nio, custom]
       custom_codename:
         description: "Custom only: device codename (ro.product.device)"
         type: string

@@ -22,9 +22,22 @@ apply_patch() { # patch_file [dir]
     # KernelSU already removed it — that single hunk rejects while the
     # desired end state is already present. Accept only that exact case.
     REJS=$(find "$dir" -name '*.rej' | sort)
-    if [ "$REJS" = "$dir/kernel/policy/allowlist.c.rej" ] && \
-       ! grep -q 'ksu_is_manager_appid_valid' "$dir/kernel/policy/allowlist.c"; then
-      echo "NOTE: allowlist.c manager-check hunk already upstream; accepting"
+    if [ "$REJS" = "$dir/kernel/policy/allowlist.c.rej" ]; then
+      echo "NOTE: applying allowlist.c manager-check removal manually (context drift)"
+      python3 - "$dir/kernel/policy/allowlist.c" <<'PYEOF'
+import sys
+p=sys.argv[1]; s=open(p).read()
+i=s.index('bool ksu_uid_should_umount')
+j=s.index('#ifdef CONFIG_KSU_DISABLE_POLICY', i)
+seg=s[i:j]
+seg=seg.replace("""    if (likely(ksu_is_manager_appid_valid()) && unlikely(ksu_get_manager_appid() == uid % PER_USER_RANGE)) {
+        // we should not umount on manager!
+        return false;
+    }
+""","")
+assert 'ksu_is_manager_appid_valid' not in seg, 'manual allowlist edit failed'
+open(p,'w').write(s[:i]+seg+s[j:])
+PYEOF
       rm -f "$dir/kernel/policy/allowlist.c.rej" "$dir/kernel/policy/allowlist.c.orig"
       find "$dir" -name '*.orig' -delete
       return 0

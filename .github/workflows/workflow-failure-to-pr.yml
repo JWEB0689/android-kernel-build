@@ -16,6 +16,7 @@ on:
       - "Release"
       - "Kernel Builder Pro"
       - "Dependabot Updates"
+      - "KernelForge \\u2014 Motorola Kernel Builder"
     types: [completed]
 
 permissions:

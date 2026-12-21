@@ -195,7 +195,7 @@ jobs:
           unzip -l "$ZIP_NAME" | head -30
 
       - name: Upload flashable ZIP artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: KernelForge-${{ env.CODENAME }}-AnyKernel3
           path: |
@@ -206,7 +206,7 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: KernelForge-${{ inputs.device }}-failure-logs
           path: |
